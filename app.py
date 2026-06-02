@@ -311,6 +311,16 @@ def read_rh_month(file_id: str, ym_from_index: str) -> Tuple[pd.DataFrame, str]:
     c_adm = _find_col(cols, "DATA DE ADMISSÃO", "DATA DE ADMISSAO", "ADMISSAO")
     c_dem = _find_col(cols, "DATA DE DEMISSÃO", "DATA DE DEMISSAO", "DEMISSAO")
     c_motivo = _find_col(cols, "MOTIVO DEMISSÃO", "MOTIVO DEMISSAO", "MOTIVO DA DEMISSÃO", "MOTIVO DA DEMISSAO")
+    c_motivo_falta = _find_col(
+        cols,
+        "MOTIVO FALTA",
+        "MOTIVO DA FALTA",
+        "MOTIVO DE FALTA",
+        "MOTIVO_FALTA",
+        "JUSTIFICATIVA FALTA",
+        "JUSTIFICATIVA DA FALTA",
+        "MOTIVO DAS FALTAS",
+    )
     c_status = _find_col(cols, "STATUS")
     c_du = _find_col(cols, "DIAS ÚTEIS MÊS", "DIAS UTEIS MES", "DIAS_UTEIS_MES")
     c_faltas = _find_col(cols, "TOTAL DE FALTAS", "FALTAS")
@@ -325,6 +335,7 @@ def read_rh_month(file_id: str, ym_from_index: str) -> Tuple[pd.DataFrame, str]:
     out["ADMISSAO"] = df[c_adm] if c_adm else ""
     out["DEMISSAO"] = df[c_dem] if c_dem else ""
     out["MOTIVO_DEMISSAO"] = df[c_motivo] if c_motivo else ""
+    out["MOTIVO_FALTA"] = df[c_motivo_falta] if c_motivo_falta else ""
     out["STATUS"] = df[c_status] if c_status else ""
     out["DIAS_UTEIS_MES"] = df[c_du] if c_du else np.nan
     out["FALTAS_MES"] = df[c_faltas] if c_faltas else 0
@@ -336,6 +347,7 @@ def read_rh_month(file_id: str, ym_from_index: str) -> Tuple[pd.DataFrame, str]:
     out["FUNCAO"] = out["FUNCAO"].astype(str).map(_upper)
     out["FUNCAO_PAD"] = out["FUNCAO"].astype(str).apply(normalize_role)
     out["STATUS"] = out["STATUS"].astype(str).map(_upper)
+    out["MOTIVO_FALTA"] = out["MOTIVO_FALTA"].astype(str).str.strip()
     out["SUPERVISOR"] = out["SUPERVISOR"].astype(str).map(_upper)
 
     out["ADMISSAO"] = out["ADMISSAO"].apply(to_ts)
@@ -904,7 +916,9 @@ with tab_abs:
 
     top = view.copy()
     top["FALTAS_MES"] = pd.to_numeric(top["FALTAS_MES"], errors="coerce").fillna(0).astype(int)
-    top = top.sort_values("FALTAS_MES", ascending=False).head(15)
+    top["MOTIVO_FALTA"] = top.get("MOTIVO_FALTA", "").astype(str).str.strip()
+    top["MOTIVO_FALTA"] = top["MOTIVO_FALTA"].replace({"": "Sem motivo informado", "nan": "Sem motivo informado", "None": "Sem motivo informado"})
+    top = top[top["FALTAS_MES"] > 0].sort_values("FALTAS_MES", ascending=False).head(15)
 
     c1, c2 = st.columns(2)
     with c1:
@@ -913,12 +927,71 @@ with tab_abs:
         st.altair_chart(bar_with_labels(plot, "CIDADE", "ABS_%", height=340, title="Absenteísmo por cidade (%)", y_format=".2f"), use_container_width=True)
 
     with c2:
-        chart = alt.Chart(top).mark_bar().encode(
-            x=alt.X("NOME:N", sort="-y", axis=alt.Axis(labelAngle=0, labelLimit=260), title=""),
-            y=alt.Y("FALTAS_MES:Q", title=""),
-            tooltip=["NOME", "CIDADE", "FUNCAO_PAD", "GERENTE", "FALTAS_MES"],
-        ).properties(height=340, title="Top 15 faltas por colaborador (mês)")
-        st.altair_chart(chart, use_container_width=True)
+        if not top.empty:
+            st.altair_chart(
+                bar_with_labels(
+                    top,
+                    "NOME",
+                    "FALTAS_MES",
+                    height=340,
+                    title="Top 15 faltas por colaborador (mês)",
+                    y_format=".0f",
+                ).encode(
+                    tooltip=["NOME", "CIDADE", "FUNCAO_PAD", "GERENTE", "FALTAS_MES", "MOTIVO_FALTA"]
+                ),
+                use_container_width=True,
+            )
+        else:
+            st.info("Sem colaboradores com faltas no recorte selecionado.")
+
+    st.markdown("<div class='section'>Motivos das faltas</div>", unsafe_allow_html=True)
+    faltas_motivo = view.copy()
+    faltas_motivo["FALTAS_MES"] = pd.to_numeric(faltas_motivo["FALTAS_MES"], errors="coerce").fillna(0).astype(int)
+    faltas_motivo["MOTIVO_FALTA"] = faltas_motivo.get("MOTIVO_FALTA", "").astype(str).str.strip()
+    faltas_motivo = faltas_motivo[faltas_motivo["FALTAS_MES"] > 0].copy()
+    faltas_motivo["MOTIVO_FALTA"] = faltas_motivo["MOTIVO_FALTA"].replace({"": "Sem motivo informado", "nan": "Sem motivo informado", "None": "Sem motivo informado"})
+
+    if not faltas_motivo.empty:
+        by_motivo_falta = (
+            faltas_motivo.groupby("MOTIVO_FALTA")
+            .agg(FALTAS=("FALTAS_MES", "sum"), COLABORADORES=("NOME", "nunique"))
+            .reset_index()
+            .sort_values("FALTAS", ascending=False)
+        )
+
+        det_faltas = faltas_motivo[["NOME", "CIDADE", "FUNCAO_PAD", "GERENTE", "FALTAS_MES", "MOTIVO_FALTA"]].copy()
+        det_faltas = det_faltas.rename(
+            columns={
+                "NOME": "COLABORADOR",
+                "FUNCAO_PAD": "FUNÇÃO",
+                "GERENTE": "GERENTE",
+                "FALTAS_MES": "TOTAL DE FALTAS",
+                "MOTIVO_FALTA": "MOTIVO DA FALTA",
+            }
+        )
+        det_faltas = det_faltas.sort_values(["TOTAL DE FALTAS", "COLABORADOR"], ascending=[False, True])
+
+        m1, m2 = st.columns([1.05, 1.25])
+        with m1:
+            st.altair_chart(
+                bar_with_labels(
+                    by_motivo_falta,
+                    "MOTIVO_FALTA",
+                    "FALTAS",
+                    height=340,
+                    title="Faltas por motivo",
+                    y_format=".0f",
+                ).encode(tooltip=["MOTIVO_FALTA", "FALTAS", "COLABORADORES"]),
+                use_container_width=True,
+            )
+        with m2:
+            st.markdown("**Quem faltou e qual foi o motivo**")
+            st.dataframe(det_faltas, use_container_width=True, hide_index=True)
+
+        with st.expander("Resumo por motivo", expanded=False):
+            st.dataframe(by_motivo_falta, use_container_width=True, hide_index=True)
+    else:
+        st.info("Sem faltas registradas no recorte selecionado.")
 
     st.markdown("<div class='section'>Reincidência (comparando meses)</div>", unsafe_allow_html=True)
     hist = df.copy()
@@ -1135,7 +1208,7 @@ with tab_base:
     cols_show = [
         "YM", "CIDADE", "GERENTE", "NOME", "CPF", "FUNCAO", "FUNCAO_PAD",
         "ADMISSAO", "DEMISSAO", "MOTIVO_DEMISSAO", "STATUS",
-        "FALTAS_MES", "DIAS_UTEIS_MES", "SUPERVISOR", "SRC_FILE"
+        "FALTAS_MES", "MOTIVO_FALTA", "DIAS_UTEIS_MES", "SUPERVISOR", "SRC_FILE"
     ]
     for c in cols_show:
         if c not in view.columns:
